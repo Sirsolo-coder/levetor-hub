@@ -327,10 +327,7 @@ Edit Product | Levetor Hub
                             <div class="mt-2">
 
                                 <img
-                                    src="{{ url_for(
-                                        'static',
-                                        filename='uploads/' + product['image']
-                                    ) }}"
+                                    src="{{ product['image'] }}"
                                     alt="{{ product['name'] }}"
                                     style="
                                         width:150px;
@@ -374,7 +371,7 @@ Edit Product | Levetor Hub
                     <div class="col-md-6">
 
                         <label class="form-label fw-semibold">
-                            Replace Image
+                            Replace Main Image
                         </label>
 
                         <input
@@ -385,7 +382,26 @@ Edit Product | Levetor Hub
                         >
 
                         <div class="form-text">
-                            Leave empty to keep the current image.
+                            Leave empty to keep the current main image.
+                        </div>
+
+                        <div class="mb-3 mt-3">
+                            <label class="form-label">
+                                Add More Product Images
+                            </label>
+
+                            <input
+                                type="file"
+                                name="images"
+                                class="form-control"
+                                accept=".png,.jpg,.jpeg,.webp"
+                                multiple
+                            >
+
+                            <div class="form-text">
+                                Select multiple images to add to the product gallery.
+                                Existing gallery images will be preserved.
+                            </div>
                         </div>
 
                     </div>

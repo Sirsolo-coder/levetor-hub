@@ -1994,96 +1994,124 @@ def api_products():
 
     conn = get_db()
 
-    products = conn.execute("""
-        SELECT
-            id,
-            name,
-            category,
-            brand,
-            model,
-            description,
-            price,
-            stock,
-            image,
-            condition,
-            warranty,
-            created_at
-        FROM products
-        ORDER BY created_at DESC
-    """).fetchall()
+    try:
+        products = conn.execute("""
+            SELECT
+                id, name, category, brand, model, description,
+                price, stock, image, condition, warranty, created_at
+            FROM products
+            ORDER BY created_at DESC
+        """).fetchall()
 
-    conn.close()
+        gallery_rows = conn.execute("""
+            SELECT product_id, image_url
+            FROM product_images
+            ORDER BY created_at ASC, id ASC
+        """).fetchall()
 
-    products_list = []
+        images_by_product = {}
 
-    for product in products:
+        for row in gallery_rows:
+            images_by_product.setdefault(row["product_id"], []).append(
+                row["image_url"]
+            )
 
-        products_list.append({
-            "id": product["id"],
-            "name": product["name"],
-            "category": product["category"],
-            "brand": product["brand"],
-            "model": product["model"],
-            "description": product["description"],
-            "price": product["price"],
-            "stock": product["stock"],
-            "image": product["image"],
-            "condition": product["condition"],
-            "warranty": product["warranty"],
-            "created_at": product["created_at"]
-        })
+        products_list = []
 
-    return jsonify(products_list)
+        for product in products:
+            images = []
+
+            if product["image"]:
+                images.append(product["image"])
+
+            for image_url in images_by_product.get(product["id"], []):
+                if image_url and image_url not in images:
+                    images.append(image_url)
+
+            products_list.append({
+                "id": product["id"],
+                "name": product["name"],
+                "category": product["category"],
+                "brand": product["brand"],
+                "model": product["model"],
+                "description": product["description"],
+                "price": product["price"],
+                "stock": product["stock"],
+                "image": product["image"],
+                "images": images,
+                "condition": product["condition"],
+                "warranty": product["warranty"],
+                "created_at": product["created_at"]
+            })
+
+        return jsonify(products_list)
+
+    finally:
+        conn.close()
+
 
 # =========================================================
 # MOBILE APP - GET SINGLE PRODUCT
 # =========================================================
 
-@app.route(
-    "/api/products/<int:product_id>",
-    methods=["GET"]
-)
+@app.route("/api/products/<int:product_id>", methods=["GET"])
 def api_product_details(product_id):
 
     conn = get_db()
 
-    product = conn.execute("""
-        SELECT *
-        FROM products
-        WHERE id = ?
-    """, (
-        product_id,
-    )).fetchone()
+    try:
+        product = conn.execute("""
+            SELECT *
+            FROM products
+            WHERE id = ?
+        """, (product_id,)).fetchone()
 
-    conn.close()
+        if product is None:
+            return jsonify({
+                "success": False,
+                "error": "Product not found"
+            }), 404
 
-    if product is None:
+        gallery_rows = conn.execute("""
+            SELECT image_url
+            FROM product_images
+            WHERE product_id = ?
+            ORDER BY created_at ASC, id ASC
+        """, (product_id,)).fetchall()
+
+        images = []
+
+        if product["image"]:
+            images.append(product["image"])
+
+        for row in gallery_rows:
+            image_url = row["image_url"]
+            if image_url and image_url not in images:
+                images.append(image_url)
 
         return jsonify({
-            "success": False,
-            "error": "Product not found"
-        }), 404
+            "success": True,
+            "product": {
+                "id": product["id"],
+                "name": product["name"],
+                "category": product["category"],
+                "brand": product["brand"],
+                "model": product["model"],
+                "description": product["description"],
+                "price": product["price"],
+                "stock": product["stock"],
+                "image": product["image"],
+                "images": images,
+                "condition": product["condition"],
+                "warranty": product["warranty"],
+                "created_at": product["created_at"]
+            }
+        })
 
-    return jsonify({
-        "success": True,
-        "product": {
-            "id": product["id"],
-            "name": product["name"],
-            "category": product["category"],
-            "brand": product["brand"],
-            "model": product["model"],
-            "description": product["description"],
-            "price": product["price"],
-            "stock": product["stock"],
-            "image": product["image"],
-            "condition": product["condition"],
-            "warranty": product["warranty"],
-            "created_at": product["created_at"]
-        }
-    })
+    finally:
+        conn.close()
 
 
-# =========================================================
 # SHOP PAGE
 # =========================================================
 
@@ -2429,53 +2457,48 @@ def add_product():
                 url_for("add_product")
             )
 
-        # =====================================================
-        # IMAGE UPLOAD - SUPABASE STORAGE
-        # =====================================================
-
-        image_url = None
-
-        image = request.files.get("image")
-
-        if image and image.filename:
-
-            if not allowed_file(
-                image.filename
-            ):
-
-                flash(
-                    "Invalid image format. Use PNG, JPG, JPEG or WEBP.",
-                    "danger"
-                )
-
-                return redirect(
-                    url_for("add_product")
-                )
-
-            try:
-
-                image_url = upload_product_image(
-                    image
-                )
-
-            except Exception as exc:
-
-                print(
-                    "Supabase product image upload error:",
-                    exc
-                )
-
-                flash(
-                    "Product image upload failed. Please try again.",
-                    "danger"
-                )
-
-                return redirect(
-                    url_for("add_product")
-                )
 
         # =====================================================
-        # SAVE PRODUCT
+        image_urls = []
+
+        main_image = request.files.get("image")
+        additional_images = request.files.getlist("images")
+
+        selected_images = []
+
+        if main_image and main_image.filename:
+            selected_images.append(main_image)
+
+        selected_images.extend(
+            image for image in additional_images
+            if image and image.filename
+        )
+
+        # Validate every selected image before uploading.
+        for image in selected_images:
+            if not allowed_file(image.filename):
+                flash("Invalid image format. Please upload PNG, JPG, JPEG or WEBP.", "danger")
+                return redirect(url_for("add_product"))
+
+        try:
+            for image in selected_images:
+                image_url = upload_product_image(image)
+                image_urls.append(image_url)
+
+        except Exception as exc:
+            for uploaded_url in image_urls:
+                try:
+                    delete_product_image(uploaded_url)
+                except Exception:
+                    pass
+
+            print("Product image upload failed:", exc)
+            flash("Unable to upload product images. Please try again.", "danger")
+            return redirect(url_for("add_product"))
+
+        image_url = image_urls[0] if image_urls else None
+
+# SAVE PRODUCT AND GALLERY IMAGES
         # =====================================================
 
         conn = None
@@ -2484,7 +2507,7 @@ def add_product():
 
             conn = get_db()
 
-            conn.execute("""
+            product = conn.execute("""
                 INSERT INTO products
                 (
                     name,
@@ -2499,6 +2522,7 @@ def add_product():
                     warranty
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                RETURNING id
             """, (
                 name,
                 category,
@@ -2510,7 +2534,24 @@ def add_product():
                 image_url,
                 condition,
                 warranty
-            ))
+            )).fetchone()
+
+            product_id = product["id"]
+
+            # Save every uploaded image in the gallery table.
+            for uploaded_url in image_urls:
+
+                conn.execute("""
+                    INSERT INTO product_images
+                    (
+                        product_id,
+                        image_url
+                    )
+                    VALUES (?, ?)
+                """, (
+                    product_id,
+                    uploaded_url
+                ))
 
             conn.commit()
 
@@ -2528,13 +2569,11 @@ def add_product():
                 except Exception:
                     pass
 
-            # Remove uploaded image if database save failed
-            if image_url:
+            # Remove all newly uploaded images if saving fails.
+            for uploaded_url in image_urls:
 
                 try:
-                    delete_product_image(
-                        image_url
-                    )
+                    delete_product_image(uploaded_url)
                 except Exception as cleanup_exc:
 
                     print(
@@ -6024,7 +6063,7 @@ def api_mark_all_notifications_read(
             "All notifications marked as read."
         )
     }), 200
-    
+
 @app.route(
     "/api/orders",
     methods=["POST"]
@@ -6481,17 +6520,11 @@ def api_get_orders(customer_id):
 # EDIT PRODUCT
 # =========================================================
 
-@app.route(
-    "/admin/edit-product/<int:product_id>",
-    methods=["GET", "POST"]
-)
+@app.route("/admin/edit-product/<int:product_id>", methods=["GET", "POST"])
 def edit_product(product_id):
 
     if not admin_required():
-
-        return redirect(
-            url_for("admin_login")
-        )
+        return redirect(url_for("admin_login"))
 
     conn = get_db()
 
@@ -6499,189 +6532,117 @@ def edit_product(product_id):
         SELECT *
         FROM products
         WHERE id = ?
-    """, (
-        product_id,
-    )).fetchone()
+    """, (product_id,)).fetchone()
 
     if product is None:
-
         conn.close()
-
-        flash(
-            "Product not found.",
-            "danger"
-        )
-
-        return redirect(
-            url_for("admin")
-        )
+        flash("Product not found.", "danger")
+        return redirect(url_for("admin"))
 
     if request.method == "POST":
 
-        name = request.form.get(
-            "name",
-            ""
-        ).strip()
-
-        category = request.form.get(
-            "category",
-            ""
-        ).strip()
-
-        brand = request.form.get(
-            "brand",
-            ""
-        ).strip()
-
-        model = request.form.get(
-            "model",
-            ""
-        ).strip()
-
-        description = request.form.get(
-            "description",
-            ""
-        ).strip()
-
-        price = request.form.get(
-            "price",
-            "0"
-        ).strip()
-
-        stock = request.form.get(
-            "stock",
-            "0"
-        ).strip()
-
-        condition = request.form.get(
-            "condition",
-            "New"
-        ).strip()
-
-        warranty = request.form.get(
-            "warranty",
-            ""
-        ).strip()
-
-        # =====================================================
-        # VALIDATION
-        # =====================================================
+        name = request.form.get("name", "").strip()
+        category = request.form.get("category", "").strip()
+        brand = request.form.get("brand", "").strip()
+        model = request.form.get("model", "").strip()
+        description = request.form.get("description", "").strip()
+        price = request.form.get("price", "0").strip()
+        stock = request.form.get("stock", "0").strip()
+        condition = request.form.get("condition", "New").strip()
+        warranty = request.form.get("warranty", "").strip()
 
         if not name or not category or not price:
-
             conn.close()
-
             flash(
                 "Product name, category and price are required.",
                 "danger"
             )
-
-            return redirect(
-                url_for(
-                    "edit_product",
-                    product_id=product_id
-                )
-            )
-
-        # =====================================================
-        # CONVERT NUMBERS
-        # =====================================================
+            return redirect(url_for(
+                "edit_product",
+                product_id=product_id
+            ))
 
         try:
-
             price = float(price)
             stock = int(stock)
-
         except ValueError:
-
             conn.close()
-
             flash(
                 "Price and stock must contain valid numbers.",
                 "danger"
             )
+            return redirect(url_for(
+                "edit_product",
+                product_id=product_id
+            ))
 
-            return redirect(
-                url_for(
-                    "edit_product",
-                    product_id=product_id
-                )
-            )
+        old_main_image = product["image"]
+        image_url = old_main_image
 
-        # =====================================================
-        # KEEP EXISTING IMAGE
-        # =====================================================
+        main_image = request.files.get("image")
+        additional_images = [
+            image for image in request.files.getlist("images")
+            if image and image.filename
+        ]
 
-        image_url = product["image"]
+        replace_main = bool(main_image and main_image.filename)
+        selected_images = []
 
-        image = request.files.get(
-            "image"
-        )
+        if replace_main:
+            selected_images.append(main_image)
 
-        uploaded_new_image = False
+        selected_images.extend(additional_images)
 
-        # =====================================================
-        # NEW IMAGE - SUPABASE STORAGE
-        # =====================================================
-
-        if image and image.filename:
-
-            if not allowed_file(
-                image.filename
-            ):
-
+        for image in selected_images:
+            if not allowed_file(image.filename):
                 conn.close()
-
                 flash(
                     "Invalid image format. Use PNG, JPG, JPEG or WEBP.",
                     "danger"
                 )
+                return redirect(url_for(
+                    "edit_product",
+                    product_id=product_id
+                ))
 
-                return redirect(
-                    url_for(
-                        "edit_product",
-                        product_id=product_id
-                    )
-                )
-
-            try:
-
-                image_url = upload_product_image(
-                    image
-                )
-
-                uploaded_new_image = True
-
-            except Exception as exc:
-
-                print(
-                    "Supabase product image upload error:",
-                    exc
-                )
-
-                conn.close()
-
-                flash(
-                    "Product image upload failed. Please try again.",
-                    "danger"
-                )
-
-                return redirect(
-                    url_for(
-                        "edit_product",
-                        product_id=product_id
-                    )
-                )
-
-        # =====================================================
-        # UPDATE PRODUCT
-        # =====================================================
+        uploaded_urls = []
+        new_gallery_urls = []
 
         try:
+            if replace_main:
+                image_url = upload_product_image(main_image)
+                uploaded_urls.append(image_url)
 
+            for gallery_image in additional_images:
+                gallery_url = upload_product_image(gallery_image)
+                uploaded_urls.append(gallery_url)
+                new_gallery_urls.append(gallery_url)
+
+        except Exception as exc:
+            print("Supabase product image upload error:", exc)
+
+            for uploaded_url in uploaded_urls:
+                try:
+                    delete_product_image(uploaded_url)
+                except Exception as cleanup_exc:
+                    print(
+                        "Supabase new image cleanup warning:",
+                        cleanup_exc
+                    )
+
+            conn.close()
+            flash(
+                "Product image upload failed. Please try again.",
+                "danger"
+            )
+            return redirect(url_for(
+                "edit_product",
+                product_id=product_id
+            ))
+
+        try:
             conn.execute("""
                 UPDATE products
-
                 SET
                     name = ?,
                     category = ?,
@@ -6693,7 +6654,6 @@ def edit_product(product_id):
                     image = ?,
                     condition = ?,
                     warranty = ?
-
                 WHERE id = ?
             """, (
                 name,
@@ -6709,88 +6669,106 @@ def edit_product(product_id):
                 product_id
             ))
 
+            if replace_main:
+                existing_main = None
+
+                if old_main_image:
+                    existing_main = conn.execute("""
+                        SELECT id
+                        FROM product_images
+                        WHERE product_id = ? AND image_url = ?
+                        LIMIT 1
+                    """, (
+                        product_id,
+                        old_main_image
+                    )).fetchone()
+
+                if existing_main:
+                    conn.execute("""
+                        UPDATE product_images
+                        SET image_url = ?
+                        WHERE id = ?
+                    """, (
+                        image_url,
+                        existing_main["id"]
+                    ))
+                else:
+                    conn.execute("""
+                        INSERT INTO product_images (product_id, image_url)
+                        VALUES (?, ?)
+                    """, (
+                        product_id,
+                        image_url
+                    ))
+
+            for gallery_url in new_gallery_urls:
+                conn.execute("""
+                    INSERT INTO product_images (product_id, image_url)
+                    VALUES (?, ?)
+                """, (
+                    product_id,
+                    gallery_url
+                ))
+
             conn.commit()
 
         except Exception as exc:
-
-            print(
-                "Product update error:",
-                exc
-            )
+            print("Product update error:", exc)
 
             try:
                 conn.rollback()
             except Exception:
                 pass
 
-            # If a new image was uploaded but the database
-            # update failed, remove the new image.
-            if uploaded_new_image:
-
+            for uploaded_url in uploaded_urls:
                 try:
-
-                    delete_product_image(
-                        image_url
-                    )
-
+                    delete_product_image(uploaded_url)
                 except Exception as cleanup_exc:
-
                     print(
                         "Supabase new image cleanup warning:",
                         cleanup_exc
                     )
 
             conn.close()
-
             flash(
                 "Unable to update product. Please try again.",
                 "danger"
             )
-
-            return redirect(
-                url_for(
-                    "edit_product",
-                    product_id=product_id
-                )
-            )
+            return redirect(url_for(
+                "edit_product",
+                product_id=product_id
+            ))
 
         conn.close()
 
-        # =====================================================
-        # DELETE OLD IMAGE AFTER SUCCESSFUL DATABASE UPDATE
-        # =====================================================
-
-        if uploaded_new_image:
-
-            old_image = product["image"]
-
-            if old_image and old_image != image_url:
-
+        if replace_main and old_main_image and old_main_image != image_url:
+            try:
+                check_conn = get_db()
                 try:
+                    still_referenced = check_conn.execute("""
+                        SELECT id
+                        FROM product_images
+                        WHERE image_url = ?
+                        LIMIT 1
+                    """, (old_main_image,)).fetchone()
+                finally:
+                    check_conn.close()
 
-                    delete_product_image(
-                        old_image
-                    )
+                if not still_referenced:
+                    delete_product_image(old_main_image)
 
-                except Exception as cleanup_exc:
-
-                    print(
-                        "Supabase old image cleanup warning:",
-                        cleanup_exc
-                    )
-
-        # =====================================================
-        # SUCCESS
-        # =====================================================
+            except Exception as cleanup_exc:
+                print(
+                    "Supabase old image cleanup warning:",
+                    cleanup_exc
+                )
 
         flash(
             "Product updated successfully!",
             "success"
         )
 
-        return redirect(
-            url_for("admin")
-        )
+        return redirect(url_for("admin"))
 
     conn.close()
 
@@ -6800,7 +6778,6 @@ def edit_product(product_id):
     )
 
 
-# =========================================================
 # DELETE PRODUCT
 # =========================================================
 
@@ -6811,110 +6788,89 @@ def edit_product(product_id):
 def delete_product(product_id):
 
     if not admin_required():
-
-        return redirect(
-            url_for("admin_login")
-        )
+        return redirect(url_for("admin_login"))
 
     conn = get_db()
 
-    product = conn.execute("""
-        SELECT *
-        FROM products
-        WHERE id = ?
-    """, (
-        product_id,
-    )).fetchone()
-
-    if product is None:
-
-        conn.close()
-
-        flash(
-            "Product not found.",
-            "danger"
-        )
-
-        return redirect(
-            url_for("admin")
-        )
-
-    image = product["image"]
-
-    # =====================================================
-    # DELETE PRODUCT FROM DATABASE
-    # =====================================================
-
     try:
+        product = conn.execute("""
+            SELECT *
+            FROM products
+            WHERE id = ?
+        """, (product_id,)).fetchone()
+
+        if product is None:
+            flash("Product not found.", "danger")
+            return redirect(url_for("admin"))
+
+        image_urls = set()
+
+        if product["image"]:
+            image_urls.add(product["image"])
+
+        gallery_images = conn.execute("""
+            SELECT image_url
+            FROM product_images
+            WHERE product_id = ?
+        """, (product_id,)).fetchall()
+
+        for gallery_image in gallery_images:
+            if gallery_image["image_url"]:
+                image_urls.add(gallery_image["image_url"])
 
         conn.execute("""
             DELETE FROM products
             WHERE id = ?
-        """, (
-            product_id,
-        ))
+        """, (product_id,))
 
         conn.commit()
 
     except Exception as exc:
-
-        print(
-            "Product deletion error:",
-            exc
-        )
+        print("Product deletion error:", exc)
 
         try:
             conn.rollback()
         except Exception:
             pass
 
+        flash("Unable to delete product. Please try again.", "danger")
+        return redirect(url_for("admin"))
+
+    finally:
         conn.close()
 
-        flash(
-            "Unable to delete product. Please try again.",
-            "danger"
-        )
-
-        return redirect(
-            url_for("admin")
-        )
-
-    conn.close()
-
-    # =====================================================
-    # DELETE PRODUCT IMAGE FROM SUPABASE STORAGE
-    # =====================================================
-
-    if image:
-
+    for image_url in image_urls:
         try:
+            check_conn = get_db()
 
-            delete_product_image(
-                image
-            )
+            try:
+                still_referenced = check_conn.execute("""
+                    SELECT id
+                    FROM products
+                    WHERE image = ?
+
+                    UNION
+
+                    SELECT product_id
+                    FROM product_images
+                    WHERE image_url = ?
+
+                    LIMIT 1
+                """, (image_url, image_url)).fetchone()
+
+            finally:
+                check_conn.close()
+
+            if not still_referenced:
+                delete_product_image(image_url)
 
         except Exception as cleanup_exc:
+            print("Supabase image cleanup warning:", cleanup_exc)
 
-            print(
-                "Supabase product image deletion warning:",
-                cleanup_exc
-            )
-
-    # =====================================================
-    # SUCCESS
-    # =====================================================
-
-    flash(
-        "Product deleted successfully.",
-        "success"
-    )
-
-    return redirect(
-        url_for("admin")
-    )
+    flash("Product and associated images deleted successfully.", "success")
+    return redirect(url_for("admin"))
 
 
-# =========================================================
 # UPDATE CART QUANTITY
 # =========================================================
 
@@ -8457,7 +8413,3 @@ if __name__ == "__main__":
         port=5000,
         debug=os.getenv("FLASK_DEBUG", "false").lower() == "true"
     )
-
-
-
-
